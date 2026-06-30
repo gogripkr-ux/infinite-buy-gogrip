@@ -222,6 +222,7 @@ body{background:var(--bg);color:var(--text);font-family:-apple-system,'Apple SD 
 
 input[type="file"]{display:none;}
 </style>
+<script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js" integrity="sha384-c9d6XGAvQu4ulOmoKqRzx6CKMjF3p8b/SuwHUd9bSNHfvUFFV6Sd96aB7ZQbqYsR" crossorigin="anonymous"></script>
 </head>
 <body>
 
@@ -395,14 +396,46 @@ input[type="file"]{display:none;}
       <button class="btn btn-g" onclick="applyMenuPrice()">종가 적용</button>
       <button class="btn btn-p" onclick="openEditFromMenu()">포트폴리오 수정</button>
     </div>
-    <hr class="fsep">
     <div class="sheet-actions">
-      <button class="btn btn-g" onclick="exportData()">💾 백업 (JSON 저장)</button>
+      <button class="btn btn-warn" onclick="deleteFromMenu()" style="flex:1">🗑 현재 포트폴리오 삭제</button>
+    </div>
+    <hr class="fsep">
+    <div class="f">
+      <div id="lastBackupInfo" style="font-size:11px;color:var(--dim);"></div>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn btn-g" onclick="exportData()">💾 지금 백업 (JSON 저장)</button>
       <button class="btn btn-g" onclick="document.getElementById('importFile').click()">📂 복원 (JSON 열기)</button>
     </div>
     <input type="file" id="importFile" accept=".json" onchange="importData(event)">
+    <hr class="fsep">
+    <div class="f">
+      <label>☁️ OneDrive 자동 동기화</label>
+      <div id="odStatus" style="font-size:12px;color:var(--muted);padding:10px 0;">연결 안 됨</div>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn btn-p" id="odConnectBtn" onclick="odSignIn()">OneDrive 연결</button>
+      <button class="btn btn-g" id="odSyncBtn" onclick="odManualSync()" style="display:none">지금 동기화</button>
+    </div>
+    <div class="sheet-actions" id="odDisconnectRow" style="display:none">
+      <button class="btn btn-warn" onclick="odSignOut()" style="flex:1">연결 해제</button>
+    </div>
+    <hr class="fsep">
     <div class="sheet-actions">
       <button class="btn btn-warn" onclick="closeSheet('menuSheet')" style="flex:1">닫기</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Confirm Sheet (모바일 사파리 confirm() 대체) ═══ -->
+<div class="sheet-overlay" id="confirmSheet">
+  <div class="sheet">
+    <div class="sheet-handle"></div>
+    <h3>확인</h3>
+    <p id="confirmMsg" style="font-size:14px;color:var(--muted);line-height:1.6;margin-bottom:6px;"></p>
+    <div class="sheet-actions">
+      <button class="btn btn-g" onclick="closeSheet('confirmSheet')">취소</button>
+      <button class="btn btn-warn" onclick="runConfirmYes()">삭제</button>
     </div>
   </div>
 </div>
@@ -471,8 +504,10 @@ function buildBuyLevels(p) {
     const qStar = Math.max(Math.floor(oneBuy / sp), 1);
     levels.push({ label:'★%or큰수', price:sp, qty:qStar, type:'star' });
   }
+  // 전체 표시 개수를 최대 8개(평단/별지점 포함)로 제한 — 현실적으로 체결 가능한 범위만 보여줌
+  const MAX_TOTAL_LEVELS = 8;
   let prevPrice = isFore ? avg : sp;
-  const maxExtra = Math.min(N - 2, 18);
+  const maxExtra = Math.max(MAX_TOTAL_LEVELS - levels.length, 0);
   for (let i = 0; i < maxExtra; i++) {
     const pq = Math.floor(oneBuy / prevPrice);
     const np = oneBuy / (pq + 1);
@@ -490,8 +525,10 @@ function buildReverseBuyLevels(p, revStarPrice) {
   const sp = revStarPrice;
   const qStar = Math.max(Math.floor(quarterAmt / sp), 1);
   const levels = [{ label:'★or큰수', price: sp - 0.01, qty: qStar, type:'star' }];
+  const MAX_TOTAL_LEVELS = 8;
   let prev = sp - 0.01;
-  for (let i = 0; i < 8; i++) {
+  const maxExtra = Math.max(MAX_TOTAL_LEVELS - levels.length, 0);
+  for (let i = 0; i < maxExtra; i++) {
     const pq = Math.floor(quarterAmt / prev);
     const np = quarterAmt / (pq + 1);
     if (np < 0.01) break;
@@ -1027,12 +1064,13 @@ function confirmTrade() {
 }
 
 function deleteTrade(pid, idx) {
-  if (!confirm('이 거래를 삭제하면 상태값을 되돌릴 수 없습니다. 삭제할까요?')) return;
-  const p = getP(pid);
-  if (!p?.trades) return;
-  p.trades.splice(idx, 1);
-  save(); renderContent(p);
-  showToast('거래 삭제됨 (상태는 수동 수정 필요)', 'warn');
+  showConfirm('이 거래를 삭제하면 상태값을 되돌릴 수 없습니다. 삭제할까요?', () => {
+    const p = getP(pid);
+    if (!p?.trades) return;
+    p.trades.splice(idx, 1);
+    save(); renderContent(p);
+    showToast('거래 삭제됨 (상태는 수동 수정 필요)', 'warn');
+  });
 }
 
 // ═══════════════════════════════════════
@@ -1121,14 +1159,29 @@ function saveEdit() {
   closeSheet('editSheet');
   showToast('저장됨 ✓', 'ok');
 }
+// ── 모바일 사파리 confirm() 미지원 대응: 자체 확인 시트 ──
+let _confirmCallback = null;
+function showConfirm(msg, onYes) {
+  _confirmCallback = onYes;
+  document.getElementById('confirmMsg').textContent = msg;
+  openSheet('confirmSheet');
+}
+function runConfirmYes() {
+  closeSheet('confirmSheet');
+  if (_confirmCallback) _confirmCallback();
+  _confirmCallback = null;
+}
+
 function deleteP(id) {
   const p = getP(id);
-  if (!confirm(`"${p.symbol} ${p.divisions}분할"을 삭제할까요?`)) return;
-  portfolios = portfolios.filter(x => x.id !== id); save();
-  if (activeId === id) activeId = portfolios[0]?.id || null;
-  closeSheet('editSheet');
-  renderAll();
-  showToast('삭제됨','err');
+  if (!p) return;
+  showConfirm(`"${p.symbol} ${p.divisions}분할"을 삭제할까요? 이 작업은 되돌릴 수 없습니다.`, () => {
+    portfolios = portfolios.filter(x => x.id !== id); save();
+    if (activeId === id) activeId = portfolios[0]?.id || null;
+    closeSheet('editSheet');
+    renderAll();
+    showToast('삭제됨','err');
+  });
 }
 
 // ═══════════════════════════════════════
@@ -1144,6 +1197,14 @@ function openMenuSheet() {
     document.getElementById('menuSymLabel').textContent = '—';
     setVal('menuPriceInput', '');
   }
+  if (odIsConnected()) onOdConnected();
+  const lastBackup = localStorage.getItem(AUTO_BACKUP_DATE_KEY);
+  const infoEl = document.getElementById('lastBackupInfo');
+  if (infoEl) {
+    infoEl.textContent = lastBackup
+      ? `자동 백업: 매일 1회 (마지막 ${lastBackup})`
+      : '자동 백업: 매일 1회 (아직 실행 전)';
+  }
   openSheet('menuSheet');
 }
 function applyMenuPrice() {
@@ -1158,6 +1219,12 @@ function openEditFromMenu() {
   if (!activeId) { showToast('포트폴리오를 먼저 선택하세요','err'); return; }
   closeSheet('menuSheet');
   setTimeout(() => openEditSheet(activeId), 150);
+}
+
+function deleteFromMenu() {
+  if (!activeId) { showToast('포트폴리오를 먼저 선택하세요','err'); return; }
+  closeSheet('menuSheet');
+  setTimeout(() => deleteP(activeId), 150);
 }
 
 // ═══════════════════════════════════════
@@ -1194,24 +1261,188 @@ function exportData() {
 }
 
 let _autoBackupTimer = null;
+const AUTO_BACKUP_DATE_KEY = 'mbl3_lastAutoBackup';
+
 function autoBackup() {
-  clearTimeout(_autoBackupTimer);
-  _autoBackupTimer = setTimeout(() => {
-    try {
-      const now = new Date();
-      const ts = now.toISOString().replace(/[:.]/g,'-').slice(0,19);
-      const data = { version:3, exportedAt:now.toISOString().split('T')[0], exportedAtFull:now.toLocaleString('ko-KR'), portfolios, prices, autoBackup:true };
-      const json = JSON.stringify(data, null, 2);
-      const blob = new Blob([json], { type:'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `무한매수법_자동백업_${ts}.json`;
-      a.style.display = 'none';
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch(e) { console.warn('autoBackup failed:', e); }
-  }, 600);
+  // OneDrive가 연결되어 있으면 그쪽으로 조용히 동기화 (다운로드 프롬프트 없음)
+  if (odIsConnected()) {
+    clearTimeout(_autoBackupTimer);
+    _autoBackupTimer = setTimeout(() => odUploadSilent(), 600);
+  }
+
+  // 로컬 파일 백업은 하루 1회로 제한 (매번 다운로드 허용 팝업이 뜨는 불편 방지)
+  const today = todayStr();
+  const lastBackupDate = localStorage.getItem(AUTO_BACKUP_DATE_KEY);
+  if (lastBackupDate === today) return; // 오늘 이미 백업했으면 건너뜀
+
+  try {
+    const now = new Date();
+    const data = { version:3, exportedAt:today, exportedAtFull:now.toLocaleString('ko-KR'), portfolios, prices, autoBackup:true };
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type:'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `무한매수법_자동백업_${today}.json`;
+    a.style.display = 'none';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    localStorage.setItem(AUTO_BACKUP_DATE_KEY, today);
+  } catch(e) { console.warn('autoBackup failed:', e); }
 }
+
+// ═══════════════════════════════════════
+//  OneDrive 동기화 (MSAL.js + Microsoft Graph API)
+// ═══════════════════════════════════════
+// ⚠️ 아래 CLIENT_ID를 Azure 포털에서 발급받은 Application (client) ID로 교체해야 합니다.
+const OD_CLIENT_ID = "YOUR_AZURE_CLIENT_ID_HERE";
+const OD_REDIRECT_URI = window.location.href.split('#')[0].split('?')[0];
+const OD_SCOPES = ["Files.ReadWrite.AppFolder"];
+const OD_FILE_NAME = "infinite-buy-backup.json";
+
+let odMsalInstance = null;
+let odAccount = null;
+
+function odInit() {
+  if (typeof msal === 'undefined') { console.warn('MSAL 라이브러리 로드 실패'); return; }
+  if (OD_CLIENT_ID === "YOUR_AZURE_CLIENT_ID_HERE") {
+    console.warn('OneDrive CLIENT_ID 미설정 — Azure 앱 등록 후 코드에 입력 필요');
+    return;
+  }
+  odMsalInstance = new msal.PublicClientApplication({
+    auth: {
+      clientId: OD_CLIENT_ID,
+      authority: "https://login.microsoftonline.com/consumers",
+      redirectUri: OD_REDIRECT_URI,
+    },
+    cache: { cacheLocation: "localStorage", storeAuthStateInCookie: false }
+  });
+
+  odMsalInstance.handleRedirectPromise().then(resp => {
+    if (resp && resp.account) {
+      odAccount = resp.account;
+      odMsalInstance.setActiveAccount(odAccount);
+      onOdConnected();
+    } else {
+      const accounts = odMsalInstance.getAllAccounts();
+      if (accounts.length > 0) {
+        odAccount = accounts[0];
+        odMsalInstance.setActiveAccount(odAccount);
+        onOdConnected();
+      }
+    }
+  }).catch(e => console.error('MSAL redirect error:', e));
+}
+
+function odIsConnected() { return !!odAccount; }
+
+function odSignIn() {
+  if (!odMsalInstance) {
+    showToast('OneDrive 설정이 아직 완료되지 않았습니다', 'err');
+    return;
+  }
+  odMsalInstance.loginRedirect({ scopes: OD_SCOPES });
+}
+
+function odSignOut() {
+  if (!odMsalInstance || !odAccount) return;
+  odMsalInstance.logoutRedirect({ account: odAccount });
+}
+
+async function odGetToken() {
+  if (!odMsalInstance || !odAccount) return null;
+  try {
+    const resp = await odMsalInstance.acquireTokenSilent({ scopes: OD_SCOPES, account: odAccount });
+    return resp.accessToken;
+  } catch(e) {
+    try {
+      const resp = await odMsalInstance.acquireTokenPopup({ scopes: OD_SCOPES });
+      return resp.accessToken;
+    } catch(e2) {
+      console.error('토큰 획득 실패:', e2);
+      return null;
+    }
+  }
+}
+
+function onOdConnected() {
+  document.getElementById('odStatus').textContent = `✅ 연결됨: ${odAccount.username}`;
+  document.getElementById('odConnectBtn').style.display = 'none';
+  document.getElementById('odSyncBtn').style.display = '';
+  document.getElementById('odDisconnectRow').style.display = '';
+}
+
+// 조용히 업로드 (자동백업 트리거 시 호출, 토스트 없음)
+async function odUploadSilent() {
+  const token = await odGetToken();
+  if (!token) return;
+  try {
+    const data = { version:3, exportedAtFull:new Date().toLocaleString('ko-KR'), portfolios, prices };
+    const json = JSON.stringify(data, null, 2);
+    const url = `https://graph.microsoft.com/v1.0/me/drive/special/approot:/${OD_FILE_NAME}:/content`;
+    await fetch(url, {
+      method: 'PUT',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: json,
+    });
+    console.log('OneDrive 자동 동기화 완료');
+  } catch(e) {
+    console.warn('OneDrive 업로드 실패:', e);
+  }
+}
+
+// 수동 동기화 (메뉴에서 "지금 동기화" 버튼)
+async function odManualSync() {
+  showToast('OneDrive 업로드 중...', 'ok');
+  const token = await odGetToken();
+  if (!token) { showToast('OneDrive 인증 실패', 'err'); return; }
+  try {
+    const data = { version:3, exportedAtFull:new Date().toLocaleString('ko-KR'), portfolios, prices };
+    const json = JSON.stringify(data, null, 2);
+    const url = `https://graph.microsoft.com/v1.0/me/drive/special/approot:/${OD_FILE_NAME}:/content`;
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: json,
+    });
+    if (res.ok) showToast('☁️ OneDrive 동기화 완료', 'ok');
+    else showToast('OneDrive 업로드 실패: ' + res.status, 'err');
+  } catch(e) {
+    showToast('OneDrive 업로드 오류', 'err');
+    console.error(e);
+  }
+}
+
+// OneDrive에서 복원 (필요 시 호출 가능하도록 마련)
+async function odDownloadAndRestore() {
+  const token = await odGetToken();
+  if (!token) { showToast('OneDrive 인증 실패', 'err'); return; }
+  try {
+    const url = `https://graph.microsoft.com/v1.0/me/drive/special/approot:/${OD_FILE_NAME}:/content`;
+    const res = await fetch(url, { headers: { 'Authorization': `Bearer ${token}` } });
+    if (!res.ok) { showToast('OneDrive에 백업 파일이 없습니다', 'err'); return; }
+    const data = await res.json();
+    if (!data.portfolios) { showToast('백업 파일 형식이 올바르지 않습니다', 'err'); return; }
+    const doRestore = () => {
+      portfolios = data.portfolios;
+      if (data.prices) prices = data.prices;
+      portfolios.forEach(p => { if (!p.trades) p.trades = []; });
+      save(); savePr();
+      activeId = portfolios[0]?.id || null;
+      closeSheet('menuSheet');
+      renderAll();
+      showToast(`☁️ OneDrive에서 복원 완료 — ${portfolios.length}개`, 'ok');
+    };
+    if (portfolios.length > 0) {
+      showConfirm(`현재 포트폴리오 ${portfolios.length}개가 있습니다. OneDrive 백업으로 덮어쓸까요?`, doRestore);
+    } else {
+      doRestore();
+    }
+  } catch(e) {
+    showToast('OneDrive 다운로드 오류', 'err');
+    console.error(e);
+  }
+}
+
 
 function importData(event) {
   const file = event.target.files[0];
@@ -1224,18 +1455,21 @@ function importData(event) {
       if (!data.portfolios || !Array.isArray(data.portfolios)) {
         showToast('올바른 백업 파일이 아닙니다','err'); return;
       }
+      const doRestore = () => {
+        portfolios = data.portfolios;
+        if (data.prices) prices = data.prices;
+        portfolios.forEach(p => { if (!p.trades) p.trades = []; });
+        save(); savePr();
+        activeId = portfolios[0]?.id || null;
+        closeSheet('menuSheet');
+        renderAll();
+        showToast(`복원 완료 — ${portfolios.length}개 포트폴리오`, 'ok');
+      };
       if (portfolios.length > 0) {
-        const ok = confirm(`현재 포트폴리오 ${portfolios.length}개가 있습니다.\n백업파일(${data.exportedAt||'날짜불명'})로 덮어쓸까요?`);
-        if (!ok) return;
+        showConfirm(`현재 포트폴리오 ${portfolios.length}개가 있습니다. 백업파일(${data.exportedAt||'날짜불명'})로 덮어쓸까요?`, doRestore);
+      } else {
+        doRestore();
       }
-      portfolios = data.portfolios;
-      if (data.prices) prices = data.prices;
-      portfolios.forEach(p => { if (!p.trades) p.trades = []; });
-      save(); savePr();
-      activeId = portfolios[0]?.id || null;
-      closeSheet('menuSheet');
-      renderAll();
-      showToast(`복원 완료 — ${portfolios.length}개 포트폴리오`, 'ok');
     } catch(err) {
       showToast('파일을 읽을 수 없습니다','err');
       console.error(err);
@@ -1268,6 +1502,7 @@ initSample();
 _dataLoaded = true;
 if (portfolios.length) activeId = portfolios[0].id;
 renderAll();
+odInit();
 </script>
 </body>
 </html>
